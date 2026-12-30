@@ -165,7 +165,7 @@ The shopping agent runs inside this app. A signed-in shopper tells it, in plain 
 | 11 Alert Orchestration + in-app and email delivery | `lib/agent/alerts.ts` |
 | 12 Response tracking (opened, clicked, dismissed, bought after alert) | `lib/agent/responses.ts` |
 
-The AI model is used only to understand requests and to word alert messages. Whether an alert is sent is decided by the rules in `trigger.ts`, and every alert carries the rule-written reason. Without `ANTHROPIC_API_KEY`, the agent uses the rules parser and message templates, so it always works.
+The AI model is used only to understand requests and to word alert messages. Whether an alert is sent is decided by the rules in `trigger.ts`, and every alert carries the rule-written reason. It can use Groq's free tier (`GROQ_API_KEY`, default model `openai/gpt-oss-120b`) or Anthropic Claude (`ANTHROPIC_API_KEY`, default `claude-haiku-5-5`); `AGENT_LLM_PROVIDER` picks one when both are set. Without either key, or if a call fails or hits a rate limit, the agent uses the rules parser and message templates, so it always works.
 
 **Testing with planned changes**
 

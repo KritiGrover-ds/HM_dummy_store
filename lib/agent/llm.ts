@@ -7,23 +7,71 @@ import "server-only";
 //   1. understanding what the shopper typed  → callStructured()
 //   2. writing the alert message             → callText()
 // It never decides whether an alert is sent. Every call has a timeout and
-// returns null on any failure, so callers fall back to rules / templates.
+// returns null on any failure (including a provider's free-tier rate limit),
+// so callers fall back to rules / templates.
 //
-// Provider: Anthropic Messages API (set ANTHROPIC_API_KEY). Swap this file to
-// change provider; nothing else depends on it.
+// Providers (pick with AGENT_LLM_PROVIDER, or by which key is set):
+//   • groq      – free tier, open models (set GROQ_API_KEY)          [default if its key is set]
+//   • anthropic – Claude (set ANTHROPIC_API_KEY)
+// Nothing outside this file depends on the provider.
 // ─────────────────────────────────────────────────────────────────────────────
 
-const API_URL = "https://api.anthropic.com/v1/messages";
-const MODEL = process.env.AGENT_LLM_MODEL || "claude-haiku-5-5";
+type Provider = "groq" | "anthropic";
+
 const TIMEOUT_MS = Number(process.env.AGENT_LLM_TIMEOUT_MS || 12000);
+const DEFAULT_MODEL: Record<Provider, string> = {
+  groq: "openai/gpt-oss-120b",
+  anthropic: "claude-haiku-5-5",
+};
+
+function provider(): Provider | null {
+  if (process.env.AGENT_AI_DISABLED === "1") return null;
+  const wanted = (process.env.AGENT_LLM_PROVIDER || "").toLowerCase();
+  if (wanted === "groq" && process.env.GROQ_API_KEY) return "groq";
+  if (wanted === "anthropic" && process.env.ANTHROPIC_API_KEY) return "anthropic";
+  if (process.env.GROQ_API_KEY) return "groq";
+  if (process.env.ANTHROPIC_API_KEY) return "anthropic";
+  return null;
+}
+
+function model(p: Provider): string {
+  return process.env.AGENT_LLM_MODEL || DEFAULT_MODEL[p];
+}
 
 export function aiEnabled(): boolean {
-  return Boolean(process.env.ANTHROPIC_API_KEY) && process.env.AGENT_AI_DISABLED !== "1";
+  return provider() !== null;
 }
 
 export function aiModelName(): string {
-  return aiEnabled() ? MODEL : "rules only (no ANTHROPIC_API_KEY)";
+  const p = provider();
+  return p ? `${model(p)} (${p})` : "rules only (no GROQ_API_KEY or ANTHROPIC_API_KEY)";
 }
+
+async function postJson(url: string, headers: Record<string, string>, body: unknown): Promise<unknown | null> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
+  try {
+    const res = await fetch(url, {
+      method: "POST",
+      headers: { "content-type": "application/json", ...headers },
+      body: JSON.stringify(body),
+      signal: controller.signal,
+      cache: "no-store",
+    });
+    if (!res.ok) {
+      console.error(`[agent:llm] ${res.status} ${(await res.text()).slice(0, 300)}`);
+      return null;
+    }
+    return await res.json();
+  } catch (err) {
+    console.error("[agent:llm] request failed:", (err as Error).message);
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// ── Anthropic Messages API ──────────────────────────────────────────────────
 
 interface AnthropicContent {
   type: string;
@@ -32,35 +80,35 @@ interface AnthropicContent {
   input?: unknown;
 }
 
-async function post(body: Record<string, unknown>): Promise<AnthropicContent[] | null> {
-  if (!aiEnabled()) return null;
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
-  try {
-    const res = await fetch(API_URL, {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        "x-api-key": process.env.ANTHROPIC_API_KEY as string,
-        "anthropic-version": "2023-06-01",
-      },
-      body: JSON.stringify({ model: MODEL, ...body }),
-      signal: controller.signal,
-      cache: "no-store",
-    });
-    if (!res.ok) {
-      console.error(`[agent:llm] ${res.status} ${(await res.text()).slice(0, 300)}`);
-      return null;
-    }
-    const data = (await res.json()) as { content?: AnthropicContent[] };
-    return data.content ?? null;
-  } catch (err) {
-    console.error("[agent:llm] request failed:", (err as Error).message);
-    return null;
-  } finally {
-    clearTimeout(timer);
-  }
+async function anthropic(body: Record<string, unknown>): Promise<AnthropicContent[] | null> {
+  const data = (await postJson(
+    "https://api.anthropic.com/v1/messages",
+    { "x-api-key": process.env.ANTHROPIC_API_KEY as string, "anthropic-version": "2023-06-01" },
+    { model: model("anthropic"), ...body }
+  )) as { content?: AnthropicContent[] } | null;
+  return data?.content ?? null;
 }
+
+// ── Groq (OpenAI-compatible chat completions) ───────────────────────────────
+
+interface GroqMessage {
+  content?: string | null;
+  tool_calls?: { function?: { name?: string; arguments?: string } }[];
+}
+
+async function groq(body: Record<string, unknown>): Promise<GroqMessage | null> {
+  const data = (await postJson(
+    "https://api.groq.com/openai/v1/chat/completions",
+    { authorization: `Bearer ${process.env.GROQ_API_KEY}` },
+    { model: model("groq"), reasoning_effort: "low", ...body }
+  )) as { choices?: { message?: GroqMessage }[] } | null;
+  return data?.choices?.[0]?.message ?? null;
+}
+
+// Reasoning models spend part of the token budget thinking before they answer.
+const groqTokens = (n: number) => Math.max(n, 1500);
+
+// ── Public helpers ──────────────────────────────────────────────────────────
 
 /** Forces the model to answer through one tool whose input schema is the fixed output format. */
 export async function callStructured<T>(opts: {
@@ -71,25 +119,64 @@ export async function callStructured<T>(opts: {
   schema: Record<string, unknown>;
   maxTokens?: number;
 }): Promise<T | null> {
-  const content = await post({
-    max_tokens: opts.maxTokens ?? 600,
+  const p = provider();
+  if (!p) return null;
+
+  if (p === "anthropic") {
+    const content = await anthropic({
+      max_tokens: opts.maxTokens ?? 600,
+      temperature: 0,
+      system: opts.system,
+      tools: [{ name: opts.toolName, description: opts.toolDescription, input_schema: opts.schema }],
+      tool_choice: { type: "tool", name: opts.toolName },
+      messages: [{ role: "user", content: opts.user }],
+    });
+    const block = content?.find((c) => c.type === "tool_use" && c.name === opts.toolName);
+    return block?.input ? (block.input as T) : null;
+  }
+
+  const message = await groq({
+    max_tokens: groqTokens(opts.maxTokens ?? 600),
     temperature: 0,
-    system: opts.system,
-    tools: [{ name: opts.toolName, description: opts.toolDescription, input_schema: opts.schema }],
-    tool_choice: { type: "tool", name: opts.toolName },
-    messages: [{ role: "user", content: opts.user }],
+    messages: [
+      { role: "system", content: opts.system },
+      { role: "user", content: opts.user },
+    ],
+    tools: [{ type: "function", function: { name: opts.toolName, description: opts.toolDescription, parameters: opts.schema } }],
+    tool_choice: { type: "function", function: { name: opts.toolName } },
   });
-  const block = content?.find((c) => c.type === "tool_use" && c.name === opts.toolName);
-  return block?.input ? (block.input as T) : null;
+  const call = message?.tool_calls?.find((c) => c.function?.name === opts.toolName);
+  if (!call?.function?.arguments) return null;
+  try {
+    return JSON.parse(call.function.arguments) as T;
+  } catch {
+    return null;
+  }
 }
 
 export async function callText(opts: { system: string; user: string; maxTokens?: number }): Promise<string | null> {
-  const content = await post({
-    max_tokens: opts.maxTokens ?? 200,
+  const p = provider();
+  if (!p) return null;
+
+  if (p === "anthropic") {
+    const content = await anthropic({
+      max_tokens: opts.maxTokens ?? 200,
+      temperature: 0.4,
+      system: opts.system,
+      messages: [{ role: "user", content: opts.user }],
+    });
+    const text = content?.filter((c) => c.type === "text").map((c) => c.text ?? "").join("").trim();
+    return text ? text : null;
+  }
+
+  const message = await groq({
+    max_tokens: groqTokens(opts.maxTokens ?? 200),
     temperature: 0.4,
-    system: opts.system,
-    messages: [{ role: "user", content: opts.user }],
+    messages: [
+      { role: "system", content: opts.system },
+      { role: "user", content: opts.user },
+    ],
   });
-  const text = content?.filter((c) => c.type === "text").map((c) => c.text ?? "").join("").trim();
+  const text = (message?.content ?? "").trim();
   return text ? text : null;
 }
