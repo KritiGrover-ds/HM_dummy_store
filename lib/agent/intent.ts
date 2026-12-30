@@ -115,7 +115,7 @@ function validate(p: ParsedRequest, input: IntentInput): ParsedRequest | null {
   }
   if (target && p.size) {
     const sizes = target.variants.flatMap((v) => v.sizes.map((s) => s.size));
-    out.size = sizes.find((s) => s.toLowerCase() === String(p.size).toLowerCase()) ?? null;
+    out.size = sizes.find((s) => s.toLowerCase() === String(p.size).toLowerCase()) ?? String(p.size).toUpperCase();
   } else if (p.size) out.size = String(p.size);
   const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v > 0 ? Math.round(v) : null);
   out.maxPrice = num(p.maxPrice);
@@ -174,6 +174,9 @@ function findSize(text: string, product?: Product | null): string | null {
       if (s.length >= 2 && s !== "One Size" && new RegExp(`\\b${s.toLowerCase().replace(/-/g, "\\-")}\\b`).test(t)) return s;
     }
   }
+  // "size M" for an item that doesn't come in M: keep it, so the shopper is asked rather than given a guess
+  const named = t.match(/\b(?:size|sz|waist)\s*(?:is\s*)?(xxs|xs|s|m|l|xl|xxl|\d{2})\b/);
+  if (named) return named[1].toUpperCase();
   return null;
 }
 

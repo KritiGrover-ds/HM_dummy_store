@@ -377,6 +377,19 @@ async function createProductWatch(user: User, parsed: ParsedRequest, text: strin
   if (!size && context.size && context.productId === product.id && sizes.includes(context.size)) size = context.size;
   const colorName = parsed.colorName ?? undefined;
 
+  // A size was named but this item doesn't come in it (e.g. "M" for waist-sized jeans): ask, don't guess
+  if (parsed.size && !size && sizes.length > 1) {
+    const numeric = sizes.every((s) => /^\d+$/.test(s));
+    const pending: PendingRequest = { text, parsed: { ...parsed, size: null, productId: product.id }, missing: "size", options: sizes, context, understoodBy: by === "form" ? "rules" : by };
+    await setPending(user.id, pending);
+    return {
+      text: `The ${product.title} doesn't come in size ${parsed.size}${numeric ? " – it uses waist sizes" : ""}. Which size should I watch? Sizes: ${sizes.join(", ")}.`,
+      question: { field: "size", options: sizes },
+      products: [toMini(product, { colorName })],
+      understoodBy: by === "form" ? undefined : by,
+    };
+  }
+
   let maxPrice = parsed.maxPrice ?? undefined;
   const minDiscountPercent = parsed.minDiscountPercent ?? undefined;
   let anyPriceDrop = Boolean(parsed.anyPriceDrop);

@@ -136,7 +136,6 @@ export async function callStructured<T>(opts: {
   if (p === "anthropic") {
     const content = await anthropic({
       max_tokens: opts.maxTokens ?? 600,
-      temperature: 0,
       system: opts.system,
       tools: [{ name: opts.toolName, description: opts.toolDescription, input_schema: opts.schema }],
       tool_choice: { type: "tool", name: opts.toolName },
@@ -176,7 +175,6 @@ export async function callText(opts: { system: string; user: string; maxTokens?:
   if (p === "anthropic") {
     const content = await anthropic({
       max_tokens: opts.maxTokens ?? 200,
-      temperature: 0.4,
       system: opts.system,
       messages: [{ role: "user", content: opts.user }],
     });
