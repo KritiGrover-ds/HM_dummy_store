@@ -107,7 +107,9 @@ export async function handleShopperMessage(input: CaptureInput): Promise<AgentRe
 
   // A follow-up that only refines the last search ("black colour", "under 2000", "in blue")?
   const last = await getLastSearch(user.id);
-  const refined = last ? refineSearch(text, last) : null;
+  // Only a plain follow-up counts: not on a product page, and not a request to watch or alert
+  const wantsWatch = /\b(tell|notify|alert|let me know|remind|watch|track|when|batana|bata dena|back in stock|restock|size|sizes)\b/i.test(text);
+  const refined = last && !context.productId && !wantsWatch ? refineSearch(text, last) : null;
   if (refined) {
     const found = (await searchCatalogue(refined.query, 12)).map((h) => h.product);
     return findProductsReply(user.id, refined, found, "rules");
@@ -190,7 +192,7 @@ const FILLER = new Set([
   "colors", "one", "ones", "only", "what", "about", "how", "in", "do", "me", "can", "also", "now", "instead", "same",
   "under", "below", "less", "than", "within", "upto", "budget", "rs", "inr", "price", "cheaper", "more", "options", "option",
   "something", "item", "items", "available", "is", "there", "its", "it", "them", "those", "these", "this", "wala", "wali",
-  "chahiye", "mujhe", "hai", "mein", "me", "ka", "ki", "ke", "aur", "bhi", "andar", "neeche", "kam", "se", "tak", "dikhao", "rupees", "rupaye",
+  "size", "sizes", "chahiye", "mujhe", "hai", "mein", "me", "ka", "ki", "ke", "aur", "bhi", "andar", "neeche", "kam", "se", "tak", "dikhao", "rupees", "rupaye",
 ]);
 
 export interface SearchRequest {
@@ -216,8 +218,16 @@ function itemWordsOf(text: string): string[] {
     .toLowerCase()
     .replace(/[^a-z\s-]/g, " ")
     .split(/\s+/)
-    .filter((w) => w.length > 1 && !COLOUR_WORDS[w] && !FILLER.has(w) && !/^(i|am|a|an|to|my|is)$/.test(w));
+    .filter((w) => w.length > 1 && !COLOUR_WORDS[w] && !FILLER.has(w) && !/^(i|am|a|an|to|my|is)$/.test(w))
+    .map((w) => SYNONYMS[w] ?? w);
 }
+
+/** Everyday words → the names the store uses. */
+const SYNONYMS: Record<string, string> = {
+  sweater: "jumper", sweaters: "jumpers", pullover: "jumper", pullovers: "jumpers", jersey: "jumper",
+  trouser: "trousers", pant: "trousers", pants: "trousers",
+  tee: "t-shirt", tees: "t-shirts", tshirt: "t-shirt", tshirts: "t-shirts", sneaker: "trainers", sneakers: "trainers",
+};
 
 export function parseSearch(text: string): SearchRequest {
   const words = itemWordsOf(text);
@@ -253,6 +263,9 @@ async function saveLastSearch(userId: string, s: SearchRequest): Promise<void> {
   }
 }
 
+/** "jumpers" → "jumper" for a count of one; words like jeans or trousers stay as they are. */
+const oneOf = (label: string) =>
+  label.split(" ").map((w, i, all) => (i === all.length - 1 && !/^(jeans|trousers|shorts|leggings|dungarees|joggers|pants)$/.test(w) ? singular(w) : w)).join(" ");
 const singular = (w: string) => (w.length > 3 && w.endsWith("s") && !w.endsWith("ss") ? w.slice(0, -1) : w);
 
 /** Does the product's title contain every word of the item ("denim jacket")? */
@@ -298,7 +311,7 @@ async function findProductsReply(userId: string, s: SearchRequest, found: Produc
     const n = exactInColour.length;
     return {
       text:
-        `${n === 1 ? `We have 1 ${what}` : `We have ${n} ${what}${n > 1 && !what.endsWith("s") ? "s" : ""}`}${priceText} in stock.` +
+        `${n === 1 ? `We have 1 ${[s.colour, oneOf(label)].filter(Boolean).join(" ")}` : `We have ${n} ${what}${n > 1 && !what.endsWith("s") ? "s" : ""}`}${priceText} in stock.` +
         (others.length ? ` I've added similar styles${s.colour ? ` in ${s.colour}` : ""} below.` : "") +
         ` Open one and I can watch its price or your size.`,
       products: [...exactInColour.slice(0, 4).map((p) => mini(p, "Matches your search")), ...others.map((p) => mini(p, "Similar style"))],
