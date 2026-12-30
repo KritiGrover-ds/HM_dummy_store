@@ -204,7 +204,7 @@ export function understandWithRules(input: IntentInput): ParsedRequest {
 
   // Browsing now ("looking for red jeans", "show me black dresses") rather than waiting for a change
   const waitingWords = /\b(tell|notify|alert|let me know|ping|remind|watch|track|when|until|back in stock|restock|price drop|cheaper|under|below|launch)\b/.test(t);
-  if (/\b(looking (for|of)|look(ing)? out for|searching for|search for|show me|find me|do you (have|sell)|have you got|i want|i need|want to buy|need to buy|any)\b/.test(t) && !waitingWords) {
+  if (/\b(looking (for|of)|look(ing)? out for|searching for|search for|show me|find me|do you (have|sell)|have you got|i want|i need|want to buy|need to buy|any|chahiye|dikhao|dikha do|milega|hai kya)\b/.test(t) && !waitingWords) {
     return { intent: "find_products" };
   }
 

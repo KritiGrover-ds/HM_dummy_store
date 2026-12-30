@@ -190,7 +190,7 @@ const FILLER = new Set([
   "colors", "one", "ones", "only", "what", "about", "how", "in", "do", "me", "can", "also", "now", "instead", "same",
   "under", "below", "less", "than", "within", "upto", "budget", "rs", "inr", "price", "cheaper", "more", "options", "option",
   "something", "item", "items", "available", "is", "there", "its", "it", "them", "those", "these", "this", "wala", "wali",
-  "chahiye", "mujhe", "hai", "mein", "me", "ka", "ki", "ke", "aur", "bhi",
+  "chahiye", "mujhe", "hai", "mein", "me", "ka", "ki", "ke", "aur", "bhi", "andar", "neeche", "kam", "se", "tak", "dikhao", "rupees", "rupaye",
 ]);
 
 export interface SearchRequest {
@@ -203,8 +203,11 @@ export interface SearchRequest {
 function priceLimit(text: string): number | null {
   const t = text.toLowerCase().replace(/,/g, "");
   const m = t.match(/(?:under|below|less than|within|upto|up to|max|budget(?: of| is)?|<)\s*(?:rs\.?|₹|inr)?\s*(\d+(?:\.\d+)?)\s*(k)?/) ?? t.match(/(?:rs\.?|₹|inr)\s*(\d+(?:\.\d+)?)\s*(k)?/);
-  if (!m) return null;
-  const n = parseFloat(m[1]) * (m[2] ? 1000 : 1);
+  // Hinglish: "2000 ke andar", "2000 se kam", "2000 tak"
+  const h = m ? null : t.match(/(\d+(?:\.\d+)?)\s*(k)?\s*(?:rs\.?|₹|rupees?|rupaye)?\s*(?:ke andar|ke neeche|se kam|se neeche|tak)\b/);
+  const hit = m ?? h;
+  if (!hit) return null;
+  const n = parseFloat(hit[1]) * (hit[2] ? 1000 : 1);
   return n >= 50 ? Math.round(n) : null;
 }
 
