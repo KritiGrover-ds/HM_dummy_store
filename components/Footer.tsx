@@ -33,7 +33,7 @@ export default function Footer() {
   const cols: { title: string; links: [string, string][] }[] = [
     { title: "Shop", links: [["Ladies", "/shop?department=ladies"], ["Men", "/shop?department=men"], ["Kids", "/shop?department=kids"], ["Baby", "/shop?department=baby"], ["LINEA HOME", "/shop?department=home"], ["Sport", "/shop?department=sport"], ["Sale", "/shop?isSale=true"]] },
     { title: "Corporate Info", links: [["Sustainability", "/sustainability"], ["Garment Collecting", "/sustainability"], ["Conscious Choice", "/shop?search=conscious"]] },
-    { title: "Help", links: [["My account", "/profile"], ["My orders", "/profile?tab=orders"], ["Favourites", "/favourites"], ["Delivery & Returns", "/shop"]] },
+    { title: "Help", links: [["My account", "/profile"], ["My orders", "/profile?tab=orders"], ["Favourites", "/favourites"], ["My Watchlist & alerts", "/watchlist"], ["Agent Lab (demo)", "/agent-lab"], ["Delivery & Returns", "/shop"]] },
   ];
 
   return (

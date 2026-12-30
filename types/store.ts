@@ -237,4 +237,6 @@ export type InventoryEvent =
       variants: ProductVariant[];
       totalStock: number;
     }
-  | { type: "SEED_RESET"; at: string };
+  | { type: "SEED_RESET"; at: string }
+  | { type: "AGENT_ALERT"; userId: string; alertId: string }
+  | { type: "PRICE_UPDATE"; productId: string; slug: string; price: number; originalPrice?: number };

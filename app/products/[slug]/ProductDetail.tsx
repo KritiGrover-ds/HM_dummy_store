@@ -12,6 +12,7 @@ import { useCart } from "@/context/CartContext";
 import { useInventoryStream, useLiveProduct } from "@/hooks/useInventoryStream";
 import { trackEvent } from "@/lib/telemetryClient";
 import { DEPARTMENT_LABELS, FREE_DELIVERY_THRESHOLD, formatINR } from "@/lib/catalogConfig";
+import { NotifyMeSoldOut, WatchThisButton, useProductContextForAgent } from "@/components/agent/WatchThis";
 
 export default function ProductDetail({
   initialProduct,
@@ -38,6 +39,7 @@ export default function ProductDetail({
   const inBag = size ? items.find((i) => i.productId === product.id && i.colorName === variant.colorName && i.size === size)?.quantity ?? 0 : 0;
   const saved = isFavourite(product.id);
   const discount = product.isSale && product.originalPrice ? Math.round((1 - product.price / product.originalPrice) * 100) : 0;
+  useProductContextForAgent(product, variant, size);
 
   // product_view on mount, product_dwell_time (seconds) on unmount
   const mountedAt = useRef(Date.now());
@@ -70,8 +72,9 @@ export default function ProductDetail({
 
   // Re-fetch the product after a catalog re-seed
   const onInventory = useCallback(
-    async (e: { type: string }) => {
-      if (e.type !== "SEED_RESET") return;
+    async (e: { type: string; productId?: string }) => {
+      // Re-fetch after a catalogue re-seed, or when this product's price changes
+      if (e.type !== "SEED_RESET" && !(e.type === "PRICE_UPDATE" && e.productId === initialProduct.id)) return;
       try {
         const res = await fetch(`/api/products/${initialProduct.slug}`, { cache: "no-store" });
         if (res.ok) setBaseProduct((await res.json()).product);
@@ -79,7 +82,7 @@ export default function ProductDetail({
         /* ignore */
       }
     },
-    [initialProduct.slug]
+    [initialProduct.slug, initialProduct.id]
   );
   useInventoryStream(onInventory);
 
@@ -239,6 +242,7 @@ export default function ProductDetail({
               )}
               {user?.savedSizes?.top && !size && !isOneSize && <span className="text-neutral-600">Your saved size: {product.variants[0].sizes.some((s) => s.size === user.savedSizes.bottom) ? user.savedSizes.bottom : user.savedSizes.top}</span>}
             </p>
+            <NotifyMeSoldOut variant={variant} />
           </div>
 
           <button
@@ -255,6 +259,7 @@ export default function ProductDetail({
             <Heart size={16} className={saved ? "fill-[#E50010] text-[#E50010]" : ""} />
             {saved ? "Saved to Favourites" : "Save to Favourites"}
           </button>
+          <WatchThisButton product={product} variant={variant} />
           {message && <p className={`mt-2 text-xs ${message.ok ? "text-emerald-700" : "text-[#E50010]"}`}>{message.text}</p>}
 
           <div className="mt-5 flex items-center gap-2 text-xs text-neutral-700">

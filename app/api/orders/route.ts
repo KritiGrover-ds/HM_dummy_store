@@ -3,6 +3,8 @@ import { deductVariantStockAtomic, restoreVariantStock, type StockDeductionLine 
 import { getCurrentUser } from "@/lib/auth";
 import { getProductsByIds, getStockSnapshot, logEvent, newId, saveOrder, saveUser } from "@/lib/db";
 import { broadcastInventoryEvent } from "@/lib/inventoryEmitter";
+import { attributePurchase } from "@/lib/agent/responses";
+import { recordOrderStockChanges } from "@/lib/agent/changes";
 import {
   EXPRESS_DELIVERY_FEE,
   FREE_DELIVERY_THRESHOLD,
@@ -189,6 +191,10 @@ export async function POST(request: NextRequest) {
     },
     path: "/checkout",
   });
+
+  // ── Shopping agent: credit alerts that led to this purchase; log sell-outs ──
+  if (user) await attributePurchase(user.id, productIds, order.id);
+  await recordOrderStockChanges(lines);
 
   // ── Real-time stock broadcast to every open tab ──
   for (const productId of productIds) {

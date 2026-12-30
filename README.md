@@ -138,3 +138,56 @@ types/store.ts                 Shared TypeScript interfaces
 - Product photos use plain `<img>` tags, with real LINEA CDN and Unsplash URLs. If a URL fails (offline, hotlink blocked), the next photo is tried, and finally a clean LINEA studio placeholder is drawn, so no broken-image icons appear.
 - When the machine is online, seeding also merges extra product photos from dummyjson.com and fakestoreapi.com into product galleries.
 - LINEA is a fictional brand for an educational demo. Payment is simulated.
+
+## 8. LINEA Shopping Agent
+
+The shopping agent runs inside this app. A signed-in shopper tells it, in plain words, what they are waiting for. The agent keeps watching the catalogue and alerts them, with the reason, when it happens.
+
+**Where shoppers meet it**
+
+- **Ask LINEA Concierge** (bottom-right on every page): type requests such as "tell me when these are under ₹2,000 in size 30", "let me know when the oversized hoodie is back in XS", "alert me when new linen shirts for men launch" or "show me something similar".
+- **Product page**: a "Watch this" button, plus "Size … sold out? Notify me" under the size grid.
+- **Alerts bell** in the header (live in-app inbox) and **My Watchlist** (`/watchlist`): alerts with "Why you got this", watches (pause, resume, remove), and "What I've learned" (sizes, typical spend, favourite categories, best time, suggested watches).
+- **Agent Lab** (`/agent-lab`): the test bench. It runs the planned changes and shows every stage of the pipeline.
+
+**How it maps to the architecture (six layers, twelve components)**
+
+| Component | File |
+|---|---|
+| 1 Watchlist Capture Service (one entry point for all channels) | `lib/agent/capture.ts`, `app/api/agent/chat` |
+| 2 Intent Understanding Service (AI with a fixed output format, rules fallback) | `lib/agent/intent.ts`, `lib/agent/llm.ts` |
+| 3 Watchlist and Shopper Profile Store | `lib/agent/store.ts` (Redis, `hm:agent:*`) |
+| 4–6 Catalogue, stock and prices | existing Redis catalogue |
+| 7 Catalogue Change Ingestion | `lib/agent/changes.ts` (Redis Stream `hm:agent:changes`) |
+| 8 Monitoring and Trigger Engine (fixed rules: match, near miss, unavailable, no match) | `lib/agent/trigger.ts` |
+| 9 Substitute and Recommendation Engine | `lib/agent/recommend.ts` |
+| 10 Shopper Insights Engine | `lib/agent/insights.ts` |
+| 11 Alert Orchestration + in-app and email delivery | `lib/agent/alerts.ts` |
+| 12 Response tracking (opened, clicked, dismissed, bought after alert) | `lib/agent/responses.ts` |
+
+The AI model is used only to understand requests and to word alert messages. Whether an alert is sent is decided by the rules in `trigger.ts`, and every alert carries the rule-written reason. Without `ANTHROPIC_API_KEY`, the agent uses the rules parser and message templates, so it always works.
+
+**Testing with planned changes**
+
+```bash
+npm run dev
+npm run agent:test                                   # against http://localhost:3000
+node scripts/planned-changes.mjs --base https://linea-fashion-store.vercel.app --delay 20
+```
+
+The script resets the catalogue and creates four simulated shoppers (bargain hunter, size waiter, trend follower, regular). They set up nine watches in plain language. The script then applies 12 planned price, stock, sale and launch changes and checks that exactly the expected alerts were sent. The same test runs from the Agent Lab page.
+
+**Agent keyspace (Redis)**
+
+| Key | Type | Content |
+|---|---|---|
+| `hm:agent:watch:{id}` | String (JSON) | Watch |
+| `hm:agent:user:{userId}:watches`, `hm:agent:product:{productId}:watches`, `hm:agent:launch:watches` | Set | Watch indexes |
+| `hm:agent:changes` | Stream | Catalogue change events (+ `:cursor`) |
+| `hm:agent:decisions` | List | Engine decisions with reasons |
+| `hm:agent:alert:{id}`, `hm:agent:user:{userId}:inbox` | String / List | Alerts and the in-app inbox |
+| `hm:agent:email:outbox` | List | Test email inbox |
+| `hm:agent:responses`, `hm:agent:funnel` | Stream / Hash | Response tracking |
+| `hm:agent:user:{userId}:profile` | Hash | Shopper preferences (email alerts) |
+
+Re-seeding the catalogue does not delete agent data.

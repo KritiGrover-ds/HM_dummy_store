@@ -47,6 +47,8 @@ function connect() {
   };
   source.addEventListener("STOCK_UPDATE", onMessage as unknown as globalThis.EventListener);
   source.addEventListener("SEED_RESET", onMessage as unknown as globalThis.EventListener);
+  source.addEventListener("AGENT_ALERT", onMessage as unknown as globalThis.EventListener);
+  source.addEventListener("PRICE_UPDATE", onMessage as unknown as globalThis.EventListener);
   source.onmessage = onMessage;
   // EventSource reconnects automatically (server sends retry: 3000)
 }
@@ -65,7 +67,7 @@ function subscribeStore(listener: Listener) {
 
 /**
  * Subscribe to the real-time inventory stream. Optional callback receives every
- * STOCK_UPDATE / SEED_RESET event.
+ * STOCK_UPDATE / SEED_RESET / AGENT_ALERT event.
  */
 export function useInventoryStream(onEvent?: EventListener): void {
   useEffect(() => {

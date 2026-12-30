@@ -6,7 +6,8 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "next lint"
+    "lint": "next lint",
+    "agent:test": "node scripts/planned-changes.mjs"
   },
   "dependencies": {
     "ioredis": "^5.4.2",

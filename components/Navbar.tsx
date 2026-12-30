@@ -9,6 +9,7 @@ import { useCart } from "@/context/CartContext";
 import { DEPARTMENT_LABELS, DEPARTMENT_SUBCATEGORIES } from "@/lib/catalogConfig";
 import type { Department } from "@/types/store";
 import SearchModal from "./SearchModal";
+import InboxBell from "./agent/InboxBell";
 
 const NAV: { label: string; href: string; dept?: Department; accent?: boolean }[] = [
   { label: "Ladies", href: "/shop?department=ladies", dept: "ladies" },
@@ -66,6 +67,7 @@ export default function Navbar() {
           </p>
           <div className="flex items-center gap-3">
             {seedMsg && <span className="text-neutral-600">{seedMsg}</span>}
+            <Link href="/agent-lab" className="underline-offset-2 hover:underline">Agent Lab</Link>
             <button onClick={reseed} disabled={seeding} className="flex items-center gap-1 underline-offset-2 hover:underline disabled:opacity-50">
               <RefreshCw size={12} className={seeding ? "animate-spin" : ""} />
               Reset / Re-seed 60+ Demo Inventory
@@ -84,6 +86,7 @@ export default function Navbar() {
             <div className="hidden gap-4 text-[12px] text-neutral-700 lg:flex">
               <Link href="/shop" className="hover:underline">Shop all</Link>
               <Link href="/shop?isNewArrival=true" className="hover:underline">New Arrivals</Link>
+              <Link href="/watchlist" className="hover:underline">My Watchlist</Link>
             </div>
           </div>
 
@@ -98,6 +101,7 @@ export default function Navbar() {
                 {loading ? "…" : user ? `${user.name.split(" ")[0]} · ${user.memberPoints} pts` : "Sign in"}
               </span>
             </Link>
+            <InboxBell />
             <Link href="/favourites" className="relative flex items-center gap-1.5 hover:underline" aria-label="Favourites">
               <Heart size={20} strokeWidth={1.5} />
               <span className="hidden md:inline">Favourites</span>
