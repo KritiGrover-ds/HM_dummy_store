@@ -75,6 +75,7 @@ async function understandWithAI(input: IntentInput): Promise<ParsedRequest | nul
     "You do not decide whether alerts are sent and you do not write replies.",
     "Rules: a 'product' watch is about an existing item; a 'launch' watch is about new items that are not in the catalogue yet ('new arrivals', 'when the new … launches').",
     "If the shopper says 'this', 'these', 'it' and a current product is given, use productRef=current.",
+    "Always fill maxPrice when the shopper names a price limit ('under 2000', '2k', '2000 ke andar'), even if the item already costs less than that.",
     "If several candidates fit equally, set productId to null. Leave fields null when not stated. Prices are INR.",
     "If the shopper wants to browse or buy something now ('I am looking for red jeans', 'show me black dresses', 'do you have linen shirts') rather than wait for a price, stock or launch change, use intent=find_products.",
   ].join("\n");
@@ -150,7 +151,8 @@ function parsePrice(text: string): number | null {
   const t = text.toLowerCase().replace(/,/g, "");
   const m =
     t.match(/(?:under|below|less than|lower than|cheaper than|up ?to|within|max(?:imum)?|at most|no more than|<|drops? (?:to|below|under)|falls? (?:to|below|under)|goes (?:to|below|under)|for|around|budget(?: of| is)?)\s*(?:rs\.?|₹|inr)?\s*(\d+(?:\.\d+)?)\s*(k)?\b/) ??
-    t.match(/(?:rs\.?|₹|inr)\s*(\d+(?:\.\d+)?)\s*(k)?\b/);
+    t.match(/(?:rs\.?|₹|inr)\s*(\d+(?:\.\d+)?)\s*(k)?\b/) ??
+    t.match(/(\d+(?:\.\d+)?)\s*(k)?\s*(?:rs\.?|₹|rupees?|rupaye)?\s*(?:ke andar|ke neeche|se kam|se neeche|tak)\b/);
   if (!m) return null;
   const n = parseFloat(m[1]) * (m[2] ? 1000 : 1);
   return n >= 50 ? Math.round(n) : null;
@@ -279,7 +281,17 @@ export async function understand(input: IntentInput, opts: { forceRules?: boolea
   if (!opts.forceRules && aiEnabled()) {
     const raw = await understandWithAI(input);
     const valid = raw ? validate(raw, input) : null;
-    if (valid) return { parsed: valid, by: "ai" };
+    if (valid) {
+      // Safety net: if the shopper typed a price limit and the AI left it out, take it from their words
+      if (valid.intent === "create_watch" && !valid.maxPrice) {
+        const typed = parsePrice(input.text);
+        if (typed) {
+          valid.maxPrice = typed;
+          valid.anyPriceDrop = false;
+        }
+      }
+      return { parsed: valid, by: "ai" };
+    }
   }
   return { parsed: understandWithRules({ ...input, candidates: input.ruleCandidates ?? input.candidates }), by: "rules" };
 }
