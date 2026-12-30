@@ -64,7 +64,7 @@ export interface Watch {
 
 /** Structured output of the Intent Understanding Service (fixed format). */
 export interface ParsedRequest {
-  intent: "create_watch" | "list_watches" | "find_similar" | "help" | "other";
+  intent: "create_watch" | "list_watches" | "find_similar" | "find_products" | "help" | "other";
   watchKind?: WatchKind;
   /** "current" = the product the shopper is looking at; "named" = one of the candidates. */
   productRef?: "current" | "named" | "none";

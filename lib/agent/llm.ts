@@ -59,7 +59,16 @@ async function postJson(url: string, headers: Record<string, string>, body: unkn
       cache: "no-store",
     });
     if (!res.ok) {
-      console.error(`[agent:llm] ${res.status} ${(await res.text()).slice(0, 300)}`);
+      const errText = await res.text();
+      console.error(`[agent:llm] ${res.status} ${errText.slice(0, 300)}`);
+      // Groq returns the model's attempted tool call when it fails its own schema check;
+      // our validator checks every field anyway, so recover it instead of dropping the AI answer.
+      try {
+        const failed = (JSON.parse(errText) as { error?: { failed_generation?: string } }).error?.failed_generation;
+        if (failed) return { recoveredToolCall: failed };
+      } catch {
+        /* not JSON */
+      }
       return null;
     }
     return await res.json();
@@ -93,6 +102,7 @@ async function anthropic(body: Record<string, unknown>): Promise<AnthropicConten
 
 interface GroqMessage {
   content?: string | null;
+  recovered?: string;
   tool_calls?: { function?: { name?: string; arguments?: string } }[];
 }
 
@@ -101,7 +111,8 @@ async function groq(body: Record<string, unknown>): Promise<GroqMessage | null> 
     "https://api.groq.com/openai/v1/chat/completions",
     { authorization: `Bearer ${process.env.GROQ_API_KEY}` },
     { model: model("groq"), reasoning_effort: "low", ...body }
-  )) as { choices?: { message?: GroqMessage }[] } | null;
+  )) as { choices?: { message?: GroqMessage }[]; recoveredToolCall?: string } | null;
+  if (data?.recoveredToolCall) return { recovered: data.recoveredToolCall };
   return data?.choices?.[0]?.message ?? null;
 }
 
@@ -146,9 +157,13 @@ export async function callStructured<T>(opts: {
     tool_choice: { type: "function", function: { name: opts.toolName } },
   });
   const call = message?.tool_calls?.find((c) => c.function?.name === opts.toolName);
-  if (!call?.function?.arguments) return null;
+  const raw = call?.function?.arguments ?? message?.recovered;
+  if (!raw) return null;
   try {
-    return JSON.parse(call.function.arguments) as T;
+    const value = JSON.parse(raw) as Record<string, unknown>;
+    // failed_generation may be the whole call ({name, arguments}) or just the arguments
+    const args = value && typeof value === "object" && "arguments" in value ? value.arguments : value;
+    return (typeof args === "string" ? JSON.parse(args) : args) as T;
   } catch {
     return null;
   }

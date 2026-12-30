@@ -34,7 +34,7 @@ export interface IntentResult {
 const OUTPUT_SCHEMA = {
   type: "object",
   properties: {
-    intent: { type: "string", enum: ["create_watch", "list_watches", "find_similar", "help", "other"] },
+    intent: { type: "string", enum: ["create_watch", "list_watches", "find_similar", "find_products", "help", "other"], description: "find_products = the shopper wants to browse or buy something now ('looking for', 'show me', 'do you have'), not wait for a change" },
     watchKind: { type: "string", enum: ["product", "launch"], description: "product = a specific existing item; launch = new items that do not exist yet" },
     productRef: { type: "string", enum: ["current", "named", "none"], description: "current = the item on the page the shopper is viewing ('this', 'these', 'it'); named = one of the candidate products; none" },
     productId: { type: ["string", "null"], description: "id of the current product or of exactly one candidate; null if unclear" },
@@ -42,8 +42,8 @@ const OUTPUT_SCHEMA = {
     size: { type: ["string", "null"], description: "size exactly as listed for the product, or null" },
     maxPrice: { type: ["number", "null"], description: "price limit in INR (e.g. 'under ₹2,000' → 2000; '2k' → 2000)" },
     minDiscountPercent: { type: ["number", "null"], description: "e.g. '20% off' → 20" },
-    anyPriceDrop: { type: "boolean", description: "true for 'price drop', 'cheaper', 'on sale' without a number" },
-    wantsStock: { type: "boolean", description: "true when the shopper waits for stock ('back in stock', 'when my size is available')" },
+    anyPriceDrop: { type: ["boolean", "null"], description: "true for 'price drop', 'cheaper', 'on sale' without a number" },
+    wantsStock: { type: ["boolean", "null"], description: "true when the shopper waits for stock ('back in stock', 'when my size is available')" },
     launch: {
       type: ["object", "null"],
       properties: {
@@ -76,6 +76,7 @@ async function understandWithAI(input: IntentInput): Promise<ParsedRequest | nul
     "Rules: a 'product' watch is about an existing item; a 'launch' watch is about new items that are not in the catalogue yet ('new arrivals', 'when the new … launches').",
     "If the shopper says 'this', 'these', 'it' and a current product is given, use productRef=current.",
     "If several candidates fit equally, set productId to null. Leave fields null when not stated. Prices are INR.",
+    "If the shopper wants to browse or buy something now ('I am looking for red jeans', 'show me black dresses', 'do you have linen shirts') rather than wait for a price, stock or launch change, use intent=find_products.",
   ].join("\n");
   const user = [
     `Today: ${new Date().toISOString().slice(0, 10)}`,
@@ -99,7 +100,7 @@ async function understandWithAI(input: IntentInput): Promise<ParsedRequest | nul
 // ── Validation: the AI answer must fit the catalogue, field by field ─────────
 
 function validate(p: ParsedRequest, input: IntentInput): ParsedRequest | null {
-  const intents = ["create_watch", "list_watches", "find_similar", "help", "other"];
+  const intents = ["create_watch", "list_watches", "find_similar", "find_products", "help", "other"];
   if (!p || !intents.includes(p.intent)) return null;
   const out: ParsedRequest = { intent: p.intent };
   out.watchKind = p.watchKind === "launch" ? "launch" : "product";
@@ -196,6 +197,12 @@ export function understandWithRules(input: IntentInput): ParsedRequest {
   if (/\b(my|show|list|see)\b.*\b(watch(es|list)?|alerts?)\b|\bwhat am i watching\b/.test(t)) return { intent: "list_watches" };
   if (/\b(similar|alternative|alternatives|something like|instead|other options|substitute)\b/.test(t) && !/\b(tell|notify|alert|let me know)\b/.test(t)) {
     return { intent: "find_similar", productRef: input.current ? "current" : input.candidates[0] ? "named" : "none", productId: input.current?.id ?? input.candidates[0]?.id ?? null };
+  }
+
+  // Browsing now ("looking for red jeans", "show me black dresses") rather than waiting for a change
+  const waitingWords = /\b(tell|notify|alert|let me know|ping|remind|watch|track|when|until|back in stock|restock|price drop|cheaper|under|below|launch)\b/.test(t);
+  if (/\b(looking (for|of)|look(ing)? out for|searching for|search for|show me|find me|do you (have|sell)|have you got|i want|i need|want to buy|need to buy|any)\b/.test(t) && !waitingWords) {
+    return { intent: "find_products" };
   }
 
   const refersToCurrent = Boolean(input.current) && (/\b(this|these|it|them|that one)\b/.test(t) || input.candidates.length === 0 || input.candidates[0]?.id === input.current?.id);

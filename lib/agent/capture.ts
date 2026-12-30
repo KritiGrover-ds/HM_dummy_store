@@ -140,12 +140,75 @@ export async function handleShopperMessage(input: CaptureInput): Promise<AgentRe
         understoodBy: by,
       };
     }
+    case "find_products":
+      return findProductsReply(text, hits.map((h) => h.product), by);
     case "create_watch":
       if (parsed.watchKind === "launch") return createLaunchWatch(user, parsed, text, by, input.channel ?? "web");
       return createProductWatch(user, parsed, text, context, by, input.channel ?? "web");
     default:
       return { text: `I didn't quite get that. ${HELP_TEXT}`, understoodBy: by };
   }
+}
+
+// ── Browsing: "I'm looking for red jeans" ──────────────────────────────────
+
+const COLOUR_WORDS: Record<string, string> = {
+  black: "black", white: "white", grey: "grey", gray: "grey", beige: "beige", blue: "blue", navy: "blue", denim: "blue",
+  green: "green", olive: "green", pink: "pink", brown: "brown", red: "red", maroon: "red", burgundy: "red",
+  yellow: "yellow", purple: "purple", lilac: "purple", orange: "orange", cream: "cream", khaki: "khaki",
+  gold: "gold", silver: "silver",
+};
+
+function requestedColour(text: string): string | null {
+  for (const w of text.toLowerCase().split(/[^a-z]+/)) if (COLOUR_WORDS[w]) return COLOUR_WORDS[w];
+  return null;
+}
+
+function hasColour(p: Product, colour: string): string | undefined {
+  return p.variants.find((v) => {
+    const name = v.colorName.toLowerCase();
+    return name.split(/[^a-z]+/).some((w) => COLOUR_WORDS[w] === colour);
+  })?.colorName;
+}
+
+function findProductsReply(text: string, found: Product[], by: "ai" | "rules"): AgentReply {
+  const colour = requestedColour(text);
+  // What kind of item: words of the request that are not colours or filler
+  const itemWords = text
+    .toLowerCase()
+    .replace(/[^a-z\s-]/g, " ")
+    .split(/\s+/)
+    .filter((w) => w.length > 2 && !COLOUR_WORDS[w] && !["looking", "look", "for", "of", "the", "and", "pair", "pairs", "some", "show", "find", "have", "you", "want", "need", "buy", "any", "please", "searching", "search", "with", "that", "are", "sell", "got"].includes(w));
+  const item = itemWords.slice(-2).join(" ") || "items";
+  const inStock = found.filter((p) => stockFor(p) > 0);
+  if (inStock.length === 0) {
+    return {
+      text: `I couldn't find ${colour ? `${colour} ` : ""}${item} in the store right now. I can tell you when new ones launch.`,
+      question: { field: "condition", options: [`Tell me when new ${colour ? `${colour} ` : ""}${item} launch`] },
+      understoodBy: by,
+    };
+  }
+  if (colour) {
+    const matching = inStock.map((p) => ({ p, c: hasColour(p, colour) })).filter((x) => x.c);
+    if (matching.length) {
+      return {
+        text: `Here's what I found in ${colour}. Open one and I can watch its price or your size for you.`,
+        products: matching.slice(0, 4).map((x) => toMini(x.p, { colorName: x.c })),
+        understoodBy: by,
+      };
+    }
+    return {
+      text: `We don't have ${colour} ${item} right now. Here are ${item} in other colours, or I can tell you when ${colour} ones launch.`,
+      products: inStock.slice(0, 4).map((p) => toMini(p)),
+      question: { field: "condition", options: [`Tell me when new ${colour} ${item} launch`] },
+      understoodBy: by,
+    };
+  }
+  return {
+    text: `Here's what I found. Open one and I can watch its price or your size for you.`,
+    products: inStock.slice(0, 4).map((p) => toMini(p)),
+    understoodBy: by,
+  };
 }
 
 async function helpReply(userId: string, by: "ai" | "rules"): Promise<AgentReply> {
