@@ -14,6 +14,7 @@ export const agentKeys = {
   allWatches: "hm:agent:watches:all",
   profile: (userId: string) => `hm:agent:user:${userId}:profile`,
   pending: (userId: string) => `hm:agent:user:${userId}:pending`,
+  lastSearch: (userId: string) => `hm:agent:user:${userId}:lastsearch`, // short-term chat memory for follow-ups
 
   // C7. Catalogue change ingestion
   changes: "hm:agent:changes", // Redis Stream

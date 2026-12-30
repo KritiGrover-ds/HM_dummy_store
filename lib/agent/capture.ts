@@ -1,5 +1,7 @@
 import "server-only";
 import { getProductById, getUserMetrics } from "@/lib/db";
+import { getRedis } from "@/lib/redis";
+import { agentKeys } from "./keys";
 import { formatINR } from "@/lib/catalogConfig";
 import type { Product, User } from "@/types/store";
 import type { AgentChannel, AgentReply, ConciergeContext, ParsedRequest, Watch } from "@/types/agent";
@@ -103,6 +105,14 @@ export async function handleShopperMessage(input: CaptureInput): Promise<AgentRe
     if (resolved) return createProductWatch(user, resolved.parsed, pending.text, pending.context, pending.understoodBy, input.channel ?? "web");
   }
 
+  // A follow-up that only refines the last search ("black colour", "under 2000", "in blue")?
+  const last = await getLastSearch(user.id);
+  const refined = last ? refineSearch(text, last) : null;
+  if (refined) {
+    const found = (await searchCatalogue(refined.query, 12)).map((h) => h.product);
+    return findProductsReply(user.id, refined, found, "rules");
+  }
+
   const current = context.productId ? await getProductById(context.productId) : null;
   const hits = (await searchCatalogue(text, 5)).filter((h) => h.product.id !== current?.id);
   const forRules = pickCandidate(hits);
@@ -140,8 +150,11 @@ export async function handleShopperMessage(input: CaptureInput): Promise<AgentRe
         understoodBy: by,
       };
     }
-    case "find_products":
-      return findProductsReply(text, hits.map((h) => h.product), by);
+    case "find_products": {
+      const search = parseSearch(text);
+      const found = (await searchCatalogue(search.query, 12)).map((h) => h.product);
+      return findProductsReply(user.id, search, found, by);
+    }
     case "create_watch":
       if (parsed.watchKind === "launch") return createLaunchWatch(user, parsed, text, by, input.channel ?? "web");
       return createProductWatch(user, parsed, text, context, by, input.channel ?? "web");
@@ -153,7 +166,7 @@ export async function handleShopperMessage(input: CaptureInput): Promise<AgentRe
 // ── Browsing: "I'm looking for red jeans" ──────────────────────────────────
 
 const COLOUR_WORDS: Record<string, string> = {
-  black: "black", white: "white", grey: "grey", gray: "grey", beige: "beige", blue: "blue", navy: "blue", denim: "blue",
+  black: "black", white: "white", grey: "grey", gray: "grey", beige: "beige", blue: "blue", navy: "blue",
   green: "green", olive: "green", pink: "pink", brown: "brown", red: "red", maroon: "red", burgundy: "red",
   yellow: "yellow", purple: "purple", lilac: "purple", orange: "orange", cream: "cream", khaki: "khaki",
   gold: "gold", silver: "silver",
@@ -171,42 +184,144 @@ function hasColour(p: Product, colour: string): string | undefined {
   })?.colorName;
 }
 
-function findProductsReply(text: string, found: Product[], by: "ai" | "rules"): AgentReply {
-  const colour = requestedColour(text);
-  // What kind of item: words of the request that are not colours or filler
-  const itemWords = text
+const FILLER = new Set([
+  "looking", "look", "for", "of", "the", "and", "pair", "pairs", "some", "show", "find", "have", "you", "want", "need",
+  "buy", "any", "please", "searching", "search", "with", "that", "are", "sell", "got", "color", "colour", "colours",
+  "colors", "one", "ones", "only", "what", "about", "how", "in", "do", "me", "can", "also", "now", "instead", "same",
+  "under", "below", "less", "than", "within", "upto", "budget", "rs", "inr", "price", "cheaper", "more", "options", "option",
+  "something", "item", "items", "available", "is", "there", "its", "it", "them", "those", "these", "this", "wala", "wali",
+  "chahiye", "mujhe", "hai", "mein", "me", "ka", "ki", "ke", "aur", "bhi",
+]);
+
+export interface SearchRequest {
+  query: string; // words used to search the catalogue
+  item: string; // what kind of item, e.g. "denim jacket"
+  colour: string | null;
+  maxPrice: number | null;
+}
+
+function priceLimit(text: string): number | null {
+  const t = text.toLowerCase().replace(/,/g, "");
+  const m = t.match(/(?:under|below|less than|within|upto|up to|max|budget(?: of| is)?|<)\s*(?:rs\.?|₹|inr)?\s*(\d+(?:\.\d+)?)\s*(k)?/) ?? t.match(/(?:rs\.?|₹|inr)\s*(\d+(?:\.\d+)?)\s*(k)?/);
+  if (!m) return null;
+  const n = parseFloat(m[1]) * (m[2] ? 1000 : 1);
+  return n >= 50 ? Math.round(n) : null;
+}
+
+function itemWordsOf(text: string): string[] {
+  return text
     .toLowerCase()
     .replace(/[^a-z\s-]/g, " ")
     .split(/\s+/)
-    .filter((w) => w.length > 2 && !COLOUR_WORDS[w] && !["looking", "look", "for", "of", "the", "and", "pair", "pairs", "some", "show", "find", "have", "you", "want", "need", "buy", "any", "please", "searching", "search", "with", "that", "are", "sell", "got"].includes(w));
-  const item = itemWords.slice(-2).join(" ") || "items";
-  const inStock = found.filter((p) => stockFor(p) > 0);
-  if (inStock.length === 0) {
-    return {
-      text: `I couldn't find ${colour ? `${colour} ` : ""}${item} in the store right now. I can tell you when new ones launch.`,
-      question: { field: "condition", options: [`Tell me when new ${colour ? `${colour} ` : ""}${item} launch`] },
-      understoodBy: by,
-    };
+    .filter((w) => w.length > 1 && !COLOUR_WORDS[w] && !FILLER.has(w) && !/^(i|am|a|an|to|my|is)$/.test(w));
+}
+
+export function parseSearch(text: string): SearchRequest {
+  const words = itemWordsOf(text);
+  const item = words.slice(-3).join(" ");
+  const colour = requestedColour(text);
+  return { query: [colour, ...words].filter(Boolean).join(" ") || text, item, colour, maxPrice: priceLimit(text) };
+}
+
+/** "black colour" / "under 2000" / "in blue" after a search → the last search, refined. */
+function refineSearch(text: string, last: SearchRequest): SearchRequest | null {
+  if (itemWordsOf(text).length > 0) return null; // names a new kind of item → a new request
+  const colour = requestedColour(text);
+  const maxPrice = priceLimit(text);
+  if (!colour && !maxPrice) return null;
+  const c = colour ?? last.colour;
+  return { query: [c, last.item].filter(Boolean).join(" "), item: last.item, colour: c, maxPrice: maxPrice ?? last.maxPrice };
+}
+
+async function getLastSearch(userId: string): Promise<SearchRequest | null> {
+  try {
+    const raw = await getRedis().get(agentKeys.lastSearch(userId));
+    return raw ? (JSON.parse(raw) as SearchRequest) : null;
+  } catch {
+    return null;
   }
-  if (colour) {
-    const matching = inStock.map((p) => ({ p, c: hasColour(p, colour) })).filter((x) => x.c);
-    if (matching.length) {
+}
+
+async function saveLastSearch(userId: string, s: SearchRequest): Promise<void> {
+  try {
+    await getRedis().set(agentKeys.lastSearch(userId), JSON.stringify(s), "EX", 30 * 60);
+  } catch {
+    /* memory is a convenience; never block the reply */
+  }
+}
+
+const singular = (w: string) => (w.length > 3 && w.endsWith("s") && !w.endsWith("ss") ? w.slice(0, -1) : w);
+
+/** Does the product's title contain every word of the item ("denim jacket")? */
+function exactMatch(p: Product, item: string): boolean {
+  const words = item.split(" ").filter(Boolean).map(singular);
+  if (words.length === 0) return false;
+  // Product name only: a category like "Jackets & Blazers" would make a blazer count as a "jacket"
+  const title = p.title.toLowerCase().split(/[^a-z0-9]+/).map(singular);
+  return words.every((w) => title.includes(w));
+}
+
+async function findProductsReply(userId: string, s: SearchRequest, found: Product[], by: "ai" | "rules"): Promise<AgentReply> {
+  await saveLastSearch(userId, s);
+  const label = s.item || "items";
+  const what = [s.colour, label].filter(Boolean).join(" ");
+  const priceText = s.maxPrice ? ` under ${formatINR(s.maxPrice)}` : "";
+  const launchOption = [`Tell me when new ${what} launch${s.maxPrice ? ` under ${formatINR(s.maxPrice)}` : ""}`];
+
+  const inStock = found.filter((p) => stockFor(p) > 0);
+  let pool = inStock;
+  if (s.maxPrice) pool = pool.filter((p) => p.price <= s.maxPrice!);
+  const exact = pool.filter((p) => exactMatch(p, label));
+  const inColour = (list: Product[]) => (s.colour ? list.filter((p) => hasColour(p, s.colour!)) : list);
+  const mini = (p: Product, why?: string) => toMini(p, { colorName: s.colour ? hasColour(p, s.colour) : undefined, why });
+
+  // Matches exist, but all above the price limit → name the cheapest and offer a price alert
+  if (s.maxPrice && exact.length === 0) {
+    const over = inColour(inStock.filter((p) => exactMatch(p, label))).sort((a, b) => a.price - b.price);
+    if (over.length) {
+      const cheapest = over[0];
       return {
-        text: `Here's what I found in ${colour}. Open one and I can watch its price or your size for you.`,
-        products: matching.slice(0, 4).map((x) => toMini(x.p, { colorName: x.c })),
+        text: `No ${what} under ${formatINR(s.maxPrice)} right now. The lowest-priced one is the ${cheapest.title} at ${formatINR(cheapest.price)}. Want me to tell you when it drops under ${formatINR(s.maxPrice)}?`,
+        products: over.slice(0, 4).map((p) => mini(p, "Above your budget")),
+        question: { field: "condition", options: [`Tell me when the ${cheapest.title} is under ${formatINR(s.maxPrice)}`] },
         understoodBy: by,
       };
     }
+  }
+
+  const exactInColour = inColour(exact);
+  if (exactInColour.length) {
+    const others = inColour(pool.filter((p) => !exact.includes(p))).slice(0, Math.max(0, 4 - exactInColour.length));
+    const n = exactInColour.length;
     return {
-      text: `We don't have ${colour} ${item} right now. Here are ${item} in other colours, or I can tell you when ${colour} ones launch.`,
-      products: inStock.slice(0, 4).map((p) => toMini(p)),
-      question: { field: "condition", options: [`Tell me when new ${colour} ${item} launch`] },
+      text:
+        `${n === 1 ? `We have 1 ${what}` : `We have ${n} ${what}${n > 1 && !what.endsWith("s") ? "s" : ""}`}${priceText} in stock.` +
+        (others.length ? ` I've added similar styles${s.colour ? ` in ${s.colour}` : ""} below.` : "") +
+        ` Open one and I can watch its price or your size.`,
+      products: [...exactInColour.slice(0, 4).map((p) => mini(p, "Matches your search")), ...others.map((p) => mini(p, "Similar style"))],
+      understoodBy: by,
+    };
+  }
+  if (exact.length && s.colour) {
+    return {
+      text: `We don't have ${what}${priceText} right now. Here ${exact.length === 1 ? "is the one" : "are the ones"} we have in other colours, or I can tell you when ${s.colour} ones launch.`,
+      products: exact.slice(0, 4).map((p) => toMini(p, { why: "Other colour" })),
+      question: { field: "condition", options: launchOption },
+      understoodBy: by,
+    };
+  }
+  const similar = inColour(pool).slice(0, 4);
+  if (similar.length) {
+    return {
+      text: `I couldn't find ${what}${priceText} exactly. These are the closest matches, or I can tell you when ${what} launch.`,
+      products: similar.map((p) => mini(p, "Similar style")),
+      question: { field: "condition", options: launchOption },
       understoodBy: by,
     };
   }
   return {
-    text: `Here's what I found. Open one and I can watch its price or your size for you.`,
-    products: inStock.slice(0, 4).map((p) => toMini(p)),
+    text: `I couldn't find ${what}${priceText} in the store right now. I can tell you when new ones launch.`,
+    question: { field: "condition", options: launchOption },
     understoodBy: by,
   };
 }
