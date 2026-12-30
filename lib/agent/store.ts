@@ -130,7 +130,7 @@ export async function setPrefs(userId: string, prefs: Partial<ShopperPrefs>): Pr
 export interface PendingRequest {
   text: string;
   parsed: ParsedRequest;
-  missing: "product" | "size";
+  missing: "product" | "size" | "colour";
   options: string[];
   /** product ids matching the options when missing === "product" */
   optionIds?: string[];

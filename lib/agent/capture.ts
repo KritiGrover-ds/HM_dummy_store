@@ -118,10 +118,14 @@ export async function handleShopperMessage(input: CaptureInput): Promise<AgentRe
   const current = context.productId ? await getProductById(context.productId) : null;
   const hits = (await searchCatalogue(text, 5)).filter((h) => h.product.id !== current?.id);
   const forRules = pickCandidate(hits);
-  const { parsed, by } = await understand(
-    { text, current, candidates: hits.map((h) => h.product), ruleCandidates: forRules, savedSizes: user.savedSizes },
-    { forceRules: input.forceRules }
-  );
+  const intentInput = { text, current, candidates: hits.map((h) => h.product), ruleCandidates: forRules, savedSizes: user.savedSizes };
+  let { parsed, by } = await understand(intentInput, { forceRules: input.forceRules });
+  // On a product page, "red under 2000" is about this item – unless a different kind of item is named
+  if (current && parsed.intent === "find_products" && itemWordsOf(text).length === 0) {
+    const asWatch = await understand(intentInput, { forceRules: true });
+    if (asWatch.parsed.intent === "create_watch") parsed = { ...asWatch.parsed, productRef: "current", productId: current.id, watchKind: "product" };
+    else parsed = { intent: "create_watch", watchKind: "product", productRef: "current", productId: current.id, maxPrice: parsePriceLimit(text), anyPriceDrop: !parsePriceLimit(text) };
+  }
   // The AI saw every candidate; for the rules parser keep ambiguity visible
   if (by === "rules" && parsed.intent === "create_watch" && parsed.watchKind === "product" && !parsed.productId && forRules.length > 1) {
     return askWhichProduct(user, text, parsed, forRules, context, by);
@@ -202,6 +206,7 @@ export interface SearchRequest {
   maxPrice: number | null;
 }
 
+const parsePriceLimit = (text: string) => priceLimit(text);
 function priceLimit(text: string): number | null {
   const t = text.toLowerCase().replace(/,/g, "");
   const m = t.match(/(?:under|below|less than|within|upto|up to|max|budget(?: of| is)?|<)\s*(?:rs\.?|₹|inr)?\s*(\d+(?:\.\d+)?)\s*(k)?/) ?? t.match(/(?:rs\.?|₹|inr)\s*(\d+(?:\.\d+)?)\s*(k)?/);
@@ -373,6 +378,11 @@ async function resolvePending(p: PendingRequest, text: string): Promise<{ parsed
     if (pick < 0 || !p.optionIds?.[pick]) return null;
     return { parsed: { ...p.parsed, productId: p.optionIds[pick], productRef: "named" } };
   }
+  if (p.missing === "colour") {
+    const colour = p.options.find((o) => o.toLowerCase() === t || t.includes(o.toLowerCase()));
+    if (!colour) return null;
+    return { parsed: { ...p.parsed, colorName: colour } };
+  }
   // missing size
   const size = p.options.find((o) => o.toLowerCase() === t || t === `size ${o.toLowerCase()}` || t.endsWith(` ${o.toLowerCase()}`));
   if (!size) return null;
@@ -391,7 +401,25 @@ async function createProductWatch(user: User, parsed: ParsedRequest, text: strin
   let size = parsed.size && sizes.includes(parsed.size) ? parsed.size : undefined;
   if (!size && sizes.length === 1 && sizes[0] !== "One Size") size = sizes[0];
   if (!size && context.size && context.productId === product.id && sizes.includes(context.size)) size = context.size;
-  const colorName = parsed.colorName ?? undefined;
+  let colorName = parsed.colorName ?? undefined;
+
+  // A colour was asked for ("red") but not matched to one of this item's colours
+  const askedColour = by === "form" ? null : requestedColour(text);
+  if (!colorName && askedColour) {
+    const match = hasColour(product, askedColour);
+    if (match) colorName = match;
+    else if (product.variants.length > 0) {
+      const options = product.variants.map((v) => v.colorName);
+      const pending: PendingRequest = { text, parsed: { ...parsed, productId: product.id }, missing: "colour", options, context, understoodBy: by === "form" ? "rules" : by };
+      await setPending(user.id, pending);
+      return {
+        text: `The ${product.title} doesn't come in ${askedColour}. It comes in ${options.join(" and ")}. Which colour should I watch?`,
+        question: { field: "colour", options },
+        products: [toMini(product)],
+        understoodBy: by === "form" ? undefined : by,
+      };
+    }
+  }
 
   // A size was named but this item doesn't come in it (e.g. "M" for waist-sized jeans): ask, don't guess
   if (parsed.size && !size && sizes.length > 1) {

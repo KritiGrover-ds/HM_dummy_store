@@ -97,7 +97,7 @@ export interface AgentReply {
   watches?: Watch[];
   products?: ProductMini[];
   /** One short follow-up question, with tappable options. */
-  question?: { field: "product" | "size" | "condition"; options: string[] };
+  question?: { field: "product" | "size" | "colour" | "condition"; options: string[] };
   needsLogin?: boolean;
   understoodBy?: "ai" | "rules";
 }
